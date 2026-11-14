@@ -105,6 +105,10 @@ class ConsentGuide(unittest.TestCase):
                      "| `0` |", "| `3` |", "| `4` |", "consent:"):
             self.assertIn(word, body)
         self.assertRegex(body, r"(?i)nobody answers")
+        # From the review: standard output and standard error share the pipe, so the first line
+        # may be a diagnostic unless the seconds are written and flushed first.
+        self.assertIn("standard error", body)
+        self.assertRegex(body, r"(?i)flush")
 
     def test_the_results_and_the_torizon_section_name_it(self):
         text = read("docs/integration.md")

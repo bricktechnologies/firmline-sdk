@@ -21,8 +21,16 @@ answer_file=${FIRMLINE_CONSENT_ANSWER:-/run/firmline/consent-answer}
 wait_s=${FIRMLINE_CONSENT_WAIT:-3000}
 one_day=86400
 
+defer_one_day() { # the seconds first: an error message before them would be failed consent_failed
+    echo "$one_day"
+    exit 3
+}
+
+# /run is empty after every boot: the folder of the two files is made when missing.
+mkdir -p "$(dirname "$question")" "$(dirname "$answer_file")" 2>/dev/null || defer_one_day
 rm -f "$answer_file" # an answer left from an earlier question is not this one's
-printf '%s %s %s\n' "$1" "$2" "$3" >"$question.tmp" && mv "$question.tmp" "$question"
+{ printf '%s %s %s\n' "$1" "$2" "$3" >"$question.tmp" && mv "$question.tmp" "$question"; } \
+    2>/dev/null || defer_one_day
 
 waited=0
 while [ ! -s "$answer_file" ] && [ "$waited" -lt "$wait_s" ]; do
@@ -52,5 +60,4 @@ decline)
     esac
     ;;
 esac
-echo "$one_day"
-exit 3
+defer_one_day

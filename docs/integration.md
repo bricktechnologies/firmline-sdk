@@ -322,8 +322,11 @@ install script or `apply`, it runs
 
 started as the install script (no shell, working folder `/`, standard input on `/dev/null`, the
 environment of the agent, a process group of its own, in the background), with the time limit
-`consent_timeout` (default 3600 seconds). Its output goes to the log, each line prefixed with
-`consent: `. The exit code decides:
+`consent_timeout` (default 3600 seconds). Its standard output and standard error go to the log
+through one pipe, each line prefixed with `consent: `, so the first line the agent reads is the
+first line written to either of them: for a deferral, write the seconds and flush standard output
+before anything goes to standard error (most languages buffer standard output when it is not a
+terminal). The exit code decides:
 
 | Exit | What the agent does |
 | --- | --- |

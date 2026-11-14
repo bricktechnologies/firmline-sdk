@@ -3,7 +3,8 @@
  * the reboot command. They run in the background while the service goes on: started with
  * posix_spawn (no shell) in a process group of their own, with stdin on /dev/null and the working
  * folder "/"; nothing of the agent is inherited but stdin, stdout and stderr; their stdout and
- * stderr go to the agent's log line by line ("script: <line>"), and the caller polls them from its
+ * stderr go to the agent's log line by line ("script: <line>", "consent: <line>" for
+ * consent_command; both streams share one pipe), and the caller polls them from its
  * loop. Past the time limit the whole process group is killed. */
 #ifndef FIRMLINE_AGENT_INSTALL_SCRIPT_H
 #define FIRMLINE_AGENT_INSTALL_SCRIPT_H
