@@ -133,6 +133,9 @@ int fl_result_build(char *out, size_t cap, const char *release, fl_result result
     case FL_RESULT_REJECTED_SIGNATURE:
         name = "rejected_signature";
         break;
+    case FL_RESULT_DECLINED:
+        name = "declined";
+        break;
     default:
         return fail(out, cap, FL_ERR_ARG);
     }
@@ -146,6 +149,25 @@ int fl_result_build(char *out, size_t cap, const char *release, fl_result result
     fl_jw_string(&w, "result", name);
     if (fw != NULL)
         fl_jw_string(&w, "fw", fw);
+    if (detail != NULL)
+        fl_jw_string(&w, "detail", detail);
+    return finish(&w, out, cap, FL_RESULT_MAX);
+}
+
+int fl_deferral_build(char *out, size_t cap, const char *release, fl_time until,
+                      const char *detail) {
+    fl_jw w;
+    char iso[26];
+    if (out == NULL || release == NULL || release[0] == '\0' ||
+        fl_time_format(until, 0, iso) != FL_OK)
+        return fail(out, cap, FL_ERR_ARG);
+    if (detail != NULL && (detail[0] == '\0' || strlen(detail) > FL_TEXT_MAX))
+        detail = NULL; /* dropped, the deferral is kept */
+
+    fl_jw_begin(&w, out, cap);
+    fl_jw_string(&w, "release", release);
+    fl_jw_string(&w, "result", "deferred");
+    fl_jw_string(&w, "until", iso);
     if (detail != NULL)
         fl_jw_string(&w, "detail", detail);
     return finish(&w, out, cap, FL_RESULT_MAX);

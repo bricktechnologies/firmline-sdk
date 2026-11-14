@@ -41,6 +41,13 @@ int fl_status_build(char *out, size_t cap, const char *fw, const fl_component_ve
 int fl_result_build(char *out, size_t cap, const char *release, fl_result result, const char *fw,
                     const char *detail);
 
+/* {"release","result":"deferred","until","detail"}: the user postponed the update to `until`,
+ * written in UTC with "Z". The platform takes it only when `until` is in the future and at most 30
+ * days after it receives the message: the caller chooses it. release and detail as in
+ * fl_result_build; FL_ERR_ARG also for a year of `until` out of 0..9999. */
+int fl_deferral_build(char *out, size_t cap, const char *release, fl_time until,
+                      const char *detail);
+
 /* {"token","serialNumber","csr"}, all three required and non-empty. */
 int fl_registration_body(char *out, size_t cap, const char *token, const char *serial,
                          const char *csr_pem);

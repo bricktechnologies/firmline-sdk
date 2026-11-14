@@ -205,6 +205,8 @@ static const char *result_text(fl_result r) {
         return "failed";
     case FL_RESULT_REJECTED_SIGNATURE:
         return "rejected_signature";
+    case FL_RESULT_DECLINED:
+        return "declined";
     }
     return "?";
 }
