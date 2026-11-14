@@ -144,6 +144,8 @@ image is built; the agent never changes it.
 | `os_release` | `/etc/os-release` | The file a version source `os-release:<KEY>` reads. |
 | `reboot_command` | none | Program run after an install script exits 10: an absolute path and its arguments separated by spaces, started without a shell, with a limit of 60 seconds. Without it, the install script reboots the device itself. |
 | `status_interval` | `3600` | Seconds between two status messages, 1 to 86400. |
+| `consent_command` | none | Program asked whether to install an update, after the download is verified and before the install script or `apply`: an absolute path and its arguments separated by spaces, started without a shell; the agent adds the component, the version and the release. Its exit code installs, defers or declines the update. Without it, the agent installs at once. See "Asking the user before installing". |
+| `consent_timeout` | `3600` | Seconds `consent_command` has to answer, 10 to 86400. Past them it is stopped and the result is `failed` with `consent_timeout`. |
 
 ### `[component <code>]`
 

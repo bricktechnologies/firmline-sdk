@@ -388,7 +388,7 @@ static void config_platform_value_rules(void) {
 static void config_key_table_is_exposed(void) {
     size_t n = 0;
     const char *const *keys = fa_config_keys(&n);
-    CHECK_EQ_INT(n, 19);
+    CHECK_EQ_INT(n, 21);
     int platform = 0, component = 0;
     for (size_t i = 0; i < n; i++) {
         if (strncmp(keys[i], "platform.", 9) == 0)
@@ -396,8 +396,35 @@ static void config_key_table_is_exposed(void) {
         if (strncmp(keys[i], "component.", 10) == 0)
             component++;
     }
-    CHECK_EQ_INT(platform, 11);
+    CHECK_EQ_INT(platform, 13);
     CHECK_EQ_INT(component, 8);
+}
+
+/* T186: the customer's command asked before installing, and its time limit. */
+static void config_reads_consent_keys(void) {
+    static fa_config cfg;
+    char err[256] = "", buf[1024];
+    CHECK_EQ_INT(load_text(MINIMAL, &cfg, err), 0);
+    CHECK_EQ_STR(cfg.consent_command, "");
+    CHECK_EQ_INT(cfg.consent_timeout_s, 3600);
+
+    snprintf(buf, sizeof buf,
+             "[platform]\nurl = https://platform.example\nbroker = broker.example\n"
+             "update_key = /etc/firmline/update.pem\nconsent_command = /usr/local/bin/ask --quiet\n"
+             "consent_timeout = 600\n[component os]\nmain = true\nversion = fixed:1.0.0\n");
+    CHECK_EQ_INT(load_text(buf, &cfg, err), 0);
+    CHECK_EQ_STR(cfg.consent_command, "/usr/local/bin/ask --quiet");
+    CHECK_EQ_INT(cfg.consent_timeout_s, 600);
+
+    CHECK_EQ_INT(load_text("[platform]\nconsent_command = ask\n", &cfg, err), -1);
+    CHECK(strstr(err, "line 2") != NULL);
+    CHECK(strstr(err, "absolute path") != NULL);
+    const char *bad[] = {"9", "86401", "abc", ""};
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        snprintf(buf, sizeof buf, "[platform]\nconsent_timeout = %s\n", bad[i]);
+        CHECK_EQ_INT(load_text(buf, &cfg, err), -1);
+        CHECK(strstr(err, "consent_timeout") != NULL);
+    }
 }
 
 /* The example of the guide (examples/debian-script/agent.conf) is a configuration the agent loads.
@@ -444,6 +471,7 @@ int main(void) {
     RUN(config_handles_line_endings_and_nul_bytes);
     RUN(config_platform_value_rules);
     RUN(config_key_table_is_exposed);
+    RUN(config_reads_consent_keys);
     RUN(example_configuration_is_valid);
     RUN(config_path_too_long_is_refused);
     return CHECK_RESULT;

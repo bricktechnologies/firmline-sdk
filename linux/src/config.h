@@ -45,6 +45,9 @@ typedef struct {
     char os_release[256]; /* default /etc/os-release */
     char reboot_command[256]; /* run after a script exits 10; "" = the script reboots itself */
     int status_interval_s;    /* default 3600 */
+    /* asked after a download is verified, before installing: "" = install at once (T186) */
+    char consent_command[256];
+    int consent_timeout_s; /* default 3600 */
     fa_component component[FA_MAX_COMPONENTS];
     int component_count;
     char path[4096]; /* the file it was read from, as given (`run` starts `apply` with it) */
