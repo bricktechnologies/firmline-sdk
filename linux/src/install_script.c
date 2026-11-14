@@ -37,8 +37,17 @@ static void flush_line(fa_child *c) {
         if ((ch < 0x20 && ch != '\t') || ch == 0x7f)
             c->line[i] = '?';
     }
-    fa_log("info", "script: %.*s", (int)c->line_len, c->line);
+    fa_log("info", "%s: %.*s", c->tag != NULL ? c->tag : "script", (int)c->line_len, c->line);
     c->line_len = 0;
+}
+
+/* The line being read is the program's first one: kept (also when empty). */
+static void keep_first(fa_child *c) {
+    if (c->first_done)
+        return;
+    memcpy(c->first, c->line, c->line_len);
+    c->first[c->line_len] = '\0';
+    c->first_done = true;
 }
 
 /* Reads what is there without waiting; at the end of the output the pipe is closed. */
@@ -53,18 +62,23 @@ static void read_output(fa_child *c) {
         if (n <= 0) { /* end of the output (or an error): nothing more will come */
             close(c->out);
             c->out = -1;
+            if (c->line_len > 0)
+                keep_first(c);
             flush_line(c);
             return;
         }
         for (ssize_t i = 0; i < n; i++) {
             if (buf[i] == '\n') {
+                keep_first(c);
                 flush_line(c);
                 continue;
             }
             if (buf[i] == '\r')
                 continue;
-            if (c->line_len == sizeof c->line)
+            if (c->line_len == sizeof c->line) {
+                keep_first(c);
                 flush_line(c);
+            }
             c->line[c->line_len++] = buf[i];
         }
     }
@@ -140,6 +154,36 @@ int fa_install_script_start(fa_child *c, const fa_component *comp, const char *f
     return 0;
 }
 
+int fa_consent_start(fa_child *c, const char *command, int timeout_s, const char *component,
+                     const char *version, const char *release) {
+    char words[sizeof((fa_config *)0)->consent_command];
+    char *argv[MAX_ARGS + 1];
+    int n = 0;
+    snprintf(words, sizeof words, "%s", command);
+    for (char *save = NULL, *w = strtok_r(words, " ", &save); w != NULL;
+         w = strtok_r(NULL, " ", &save)) {
+        if (n == MAX_ARGS - 3) {
+            fa_log("error", "consent_command has more than %d words", MAX_ARGS - 3);
+            return -1;
+        }
+        argv[n++] = w;
+    }
+    if (n == 0) {
+        fa_log("error", "cannot start consent_command: empty");
+        return -1;
+    }
+    argv[n++] = (char *)(size_t)component;
+    argv[n++] = (char *)(size_t)version;
+    argv[n++] = (char *)(size_t)release;
+    argv[n] = NULL;
+    if (spawn(c, argv, timeout_s) != 0) {
+        fa_log("error", "cannot start consent_command %s: %s", argv[0], strerror(errno));
+        return -1;
+    }
+    c->tag = "consent";
+    return 0;
+}
+
 int fa_reboot_start(fa_child *c, const char *command) {
     char words[sizeof((fa_config *)0)->reboot_command];
     char *argv[MAX_ARGS + 1];
@@ -177,6 +221,8 @@ static void forget(fa_child *c) {
         close(c->out);
         c->out = -1;
     }
+    if (c->line_len > 0)
+        keep_first(c);
     flush_line(c);
     c->pid = 0;
 }

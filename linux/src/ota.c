@@ -68,6 +68,7 @@ typedef struct {
     char release[RELEASE_LEN + 1]; /* lower case */
     int64_t seq;
     bool published; /* a PUBACK came once (stored in the file) */
+    bool deferral;  /* "deferred": not final, a new offer of the release drops it (T186) */
     bool send;      /* to be sent on the current connection */
     int mid;        /* in flight on connection `session`: its message id; 0 = none */
     unsigned session;
@@ -80,6 +81,7 @@ typedef enum {
     JOB_REHASH,
     JOB_DOWNLOAD,
     JOB_RETRY,
+    JOB_CONSENT, /* consent_command runs: the verified file waits as the complete .part */
     JOB_INSTALL,
     JOB_REBOOT,
     JOB_APPLY
@@ -270,6 +272,29 @@ static stored_result *result_slot(fa_ota *o) {
     return oldest;
 }
 
+/* The message of a release, in place of the one it had: stored first, then sent (now, or once
+ * connected). */
+static void store_payload(fa_ota *o, const char *release, const char *payload, int len,
+                          bool deferral) {
+    stored_result *r = find_result(o, release);
+    if (r == NULL)
+        r = result_slot(o);
+    memset(r, 0, sizeof *r);
+    lower_release(release, r->release);
+    r->seq = o->next_seq++;
+    r->send = true;
+    r->deferral = deferral;
+    memcpy(r->payload, payload, (size_t)len + 1);
+    r->len = (size_t)len;
+    save_result(o, r);
+}
+
+/* The stored message of a release goes (a deferral, when the release is offered again). */
+static void drop_result(fa_ota *o, stored_result *r) {
+    remove_file(o, "result-", r->release, ".json");
+    *r = o->results[--o->result_count];
+}
+
 /* The one result of a release: stored first, then sent (now, or once connected). */
 static void add_result(fa_ota *o, const char *release, fl_result result, const char *fw,
                        const char *detail) {
@@ -281,16 +306,7 @@ static void add_result(fa_ota *o, const char *release, fl_result result, const c
         fa_log("error", "release %s: the result cannot be built (error %d)", release, len);
         return;
     }
-    stored_result *r = find_result(o, release);
-    if (r == NULL)
-        r = result_slot(o);
-    memset(r, 0, sizeof *r);
-    lower_release(release, r->release);
-    r->seq = o->next_seq++;
-    r->send = true;
-    memcpy(r->payload, payload, (size_t)len + 1);
-    r->len = (size_t)len;
-    save_result(o, r);
+    store_payload(o, release, payload, len, false);
     if (detail != NULL && detail[0] != '\0')
         fa_log(result == FL_RESULT_INSTALLED ? "info" : "warning", "release %s: result %s (%s)",
                release, result_text(result), detail);
@@ -1051,6 +1067,110 @@ static void start_install(fa_ota *o) {
     o->state = JOB_INSTALL;
 }
 
+/* ---- Consent (T186) ----------------------------------------------------------------------- */
+
+#define CONSENT_INSTALL 0
+#define CONSENT_DEFER 3
+#define CONSENT_DECLINE 4
+#define CONSENT_MAX_DEFERRAL_S 2592000 /* 30 days, the most the platform takes */
+
+/* The seconds of a deferral: the whole first line of consent_command's output, digits only,
+ * 1..CONSENT_MAX_DEFERRAL_S. */
+static bool deferral_seconds(const char *line, fl_time *out) {
+    size_t n = strlen(line);
+    if (n == 0 || n > 7)
+        return false;
+    fl_time v = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (line[i] < '0' || line[i] > '9')
+            return false;
+        v = v * 10 + (line[i] - '0');
+    }
+    if (v < 1 || v > CONSENT_MAX_DEFERRAL_S)
+        return false;
+    *out = v;
+    return true;
+}
+
+/* The user postponed the release to `until`: the deferral is stored and sent like a result, and the
+ * release's files go; the platform offers it again after `until`, with a new link. */
+static void defer(fa_ota *o, fl_time until) {
+    char payload[FL_RESULT_MAX + 1], iso[26];
+    int len = fl_deferral_build(payload, sizeof payload, o->job.release, until, "user_deferred");
+    if (len < 0 || fl_time_format(until, 0, iso) != FL_OK) {
+        fa_log("error", "release %s: the deferral cannot be built (error %d)", o->job.release, len);
+        finish(o, FL_RESULT_FAILED, "consent_failed", current_version(o));
+        return;
+    }
+    end_job(o);
+    store_payload(o, o->job.release, payload, len, true);
+    fa_log("info", "release %s: result deferred (user_deferred) until %s", o->job.release, iso);
+    remove_file(o, "download-", o->job.release, ".part");
+    remove_file(o, "download-", o->job.release, ".bin");
+    forget_offer(o, o->job.release);
+}
+
+/* The verified file waits as the complete .part (closed): a restart hashes it again and asks
+ * again. */
+static void ask_consent(fa_ota *o) {
+    end_job(o);
+    fa_log("info", "release %s: asking consent_command before installing %s version %s",
+           o->job.release, o->comp->code, o->job.version);
+    if (fa_consent_start(&o->child, o->cfg->consent_command, o->cfg->consent_timeout_s,
+                         o->comp->code, o->job.version, o->job.release) != 0) {
+        finish(o, FL_RESULT_FAILED, "consent_failed", current_version(o));
+        return;
+    }
+    o->state = JOB_CONSENT;
+}
+
+static void consent_step(fa_ota *o, fl_time now) {
+    int code = -1;
+    bool timed_out = false;
+    fl_time seconds = 0;
+    if (fa_child_poll(&o->child, &code, &timed_out) == 1)
+        return;
+    if (timed_out) {
+        fa_log("warning", "release %s: consent_command did not answer within %d s: stopped",
+               o->job.release, o->cfg->consent_timeout_s);
+        finish(o, FL_RESULT_FAILED, "consent_timeout", current_version(o));
+        return;
+    }
+    if (code < 0 && (o->stopping || fa_service_stopping(o->svc))) {
+        /* the stop reached the command too: the user did not answer, asked again at the start */
+        fa_log("warning", "release %s: consent_command was ended while the agent stops",
+               o->job.release);
+        end_job(o);
+        return;
+    }
+    switch (code) {
+    case CONSENT_INSTALL:
+        fa_log("info", "release %s: consent_command: install", o->job.release);
+        start_install(o);
+        return;
+    case CONSENT_DEFER:
+        if (!deferral_seconds(o->child.first, &seconds)) {
+            fa_log("warning",
+                   "release %s: consent_command exited 3, but its first line is not a number of "
+                   "seconds from 1 to %d",
+                   o->job.release, CONSENT_MAX_DEFERRAL_S);
+            finish(o, FL_RESULT_FAILED, "consent_failed", current_version(o));
+            return;
+        }
+        defer(o, now + seconds);
+        return;
+    case CONSENT_DECLINE:
+        finish(o, FL_RESULT_DECLINED, "user_declined", NULL);
+        return;
+    default:
+        if (code < 0)
+            fa_log("warning", "release %s: consent_command was ended by a signal", o->job.release);
+        else
+            fa_log("warning", "release %s: consent_command exited with %d", o->job.release, code);
+        finish(o, FL_RESULT_FAILED, "consent_failed", current_version(o));
+    }
+}
+
 /* The whole file arrived: nothing is installed unless fl_download_finish accepts it. */
 static void verify(fa_ota *o, fl_time now) {
     const char *detail = NULL;
@@ -1058,7 +1178,10 @@ static void verify(fa_ota *o, fl_time now) {
     o->checking = false;
     if (rc == FL_OK) {
         fa_log("info", "release %s: downloaded and verified", o->job.release);
-        start_install(o);
+        if (o->cfg->consent_command[0] != '\0')
+            ask_consent(o);
+        else
+            start_install(o);
         return;
     }
     if (rc != FL_ERR_FORMAT) {
@@ -1280,6 +1403,13 @@ static void start_next(fa_ota *o, fl_time now) {
 static void take_offer(fa_ota *o, const fl_offer *d, const char *raw, size_t len, bool stored) {
     char iso[26];
     stored_result *r = find_result(o, d->release);
+    if (r != NULL && r->deferral) {
+        /* Offered again after the deferral, or the platform did not take it (a wrong clock): a
+         * deferral is not final, the user is asked again. */
+        fa_log("info", "release %s: offered again after a deferral", d->release);
+        drop_result(o, r);
+        r = NULL;
+    }
     if (r != NULL) { /* the result went out and was lost: the same result again, nothing else */
         fa_log("info", "release %s: result already sent: sending it again", d->release);
         r->send = true;
@@ -1376,6 +1506,9 @@ static void load_results(fa_ota *o) {
             continue;
         }
         memcpy(r.release, release, sizeof r.release);
+        char kind[24] = "";
+        r.deferral = fl_json_string(&p, "result", kind, sizeof kind) == FL_OK &&
+                     strcmp(kind, "deferred") == 0;
         r.published = published != 0;
         r.send = !r.published;
         r.len = strlen(r.payload);
@@ -1608,7 +1741,9 @@ void fa_ota_close(fa_ota *o) {
     }
     if (o->child.pid != 0) {
         fa_log("warning", "the agent stops: ending %s",
-               o->state == JOB_INSTALL ? "the install script" : "reboot_command");
+               o->state == JOB_INSTALL   ? "the install script"
+               : o->state == JOB_CONSENT ? "consent_command"
+                                         : "reboot_command");
         fa_child_stop(&o->child);
     }
     if (o->state == JOB_APPLY && o->apply_started)
@@ -1631,6 +1766,9 @@ void fa_ota_tick(fa_ota *o, fl_time now) {
     case JOB_RETRY:
         if (monotonic_s() >= o->retry_at)
             start_request(o, now);
+        break;
+    case JOB_CONSENT:
+        consent_step(o, now);
         break;
     case JOB_INSTALL:
         install_step(o);

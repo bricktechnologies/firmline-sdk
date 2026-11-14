@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-/* Programs the agent runs for an update: the install script of a component and the reboot
- * command. They run in the background while the service goes on: started with posix_spawn (no
- * shell) in a process group of their own, with stdin on /dev/null and the working folder "/";
- * nothing of the agent is inherited but stdin, stdout and stderr; their
- * stdout and stderr go to the agent's log line by line ("script: <line>"), and the caller
- * polls them from its loop. Past the time limit the whole process group is killed. */
+/* Programs the agent runs for an update: consent_command, the install script of a component and
+ * the reboot command. They run in the background while the service goes on: started with
+ * posix_spawn (no shell) in a process group of their own, with stdin on /dev/null and the working
+ * folder "/"; nothing of the agent is inherited but stdin, stdout and stderr; their stdout and
+ * stderr go to the agent's log line by line ("script: <line>"), and the caller polls them from its
+ * loop. Past the time limit the whole process group is killed. */
 #ifndef FIRMLINE_AGENT_INSTALL_SCRIPT_H
 #define FIRMLINE_AGENT_INSTALL_SCRIPT_H
 
@@ -21,8 +21,11 @@ typedef struct {
     long long deadline; /* monotonic ms; 0 = no limit */
     bool killed;        /* SIGKILL sent at the deadline, not reaped yet */
     bool timed_out;
+    const char *tag; /* prefix of its lines in the log: "script" or "consent" */
     char line[FA_CHILD_LINE];
     size_t line_len;
+    char first[FA_CHILD_LINE + 1]; /* its first line of output (a piece, when longer) */
+    bool first_done;
 } fa_child;
 
 /* Exit code of an install script: installed at the next start (the device reboots). */
@@ -36,6 +39,12 @@ int fa_install_script_start(fa_child *c, const fa_component *comp, const char *f
 /* reboot_command split on spaces (the first word an absolute path), with a limit of 60 s. 0, or
  * -1 when it cannot start (logged). */
 int fa_reboot_start(fa_child *c, const char *command);
+
+/* consent_command split on spaces (the first word an absolute path) with `<component> <version>
+ * <release>` added, and its time limit (T186). Its lines go to the log as "consent: <line>"; the
+ * first one stays in c->first. 0, or -1 when it cannot start (logged). */
+int fa_consent_start(fa_child *c, const char *command, int timeout_s, const char *component,
+                     const char *version, const char *release);
 
 /* The output so far goes to the log; then the exit, or the deadline. Never blocks: at the deadline
  * the process group gets SIGKILL and the program stays "running" until a later poll reaps it (a
