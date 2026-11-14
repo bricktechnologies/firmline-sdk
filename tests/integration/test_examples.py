@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -89,6 +90,58 @@ class TorizonComposition(unittest.TestCase):
         serial = mounts["/run/firmline/serial-number"]
         self.assertEqual("/sys/firmware/devicetree/base/serial-number", serial["source"])
         self.assertTrue(serial["read_only"])
+
+
+CONSENT = Path(__file__).resolve().parents[2] / "examples" / "debian-script" / "consent.sh"
+
+
+class ConsentExample(unittest.TestCase):
+    """examples/debian-script/consent.sh (T186): it writes the question for the device's user
+    interface, reads its answer and turns it into the exit code of consent_command; with no
+    answer it defers by itself for one day."""
+
+    def ask(self, answer, wait_s=30):
+        """Runs the example as the agent does; writes `answer` (None: no answer) once the
+        question is there. Returns the exit code, the output and the question."""
+        with tempfile.TemporaryDirectory() as tmp:
+            question = Path(tmp) / "question"
+            reply = Path(tmp) / "answer"
+            env = dict(os.environ, FIRMLINE_CONSENT_QUESTION=str(question),
+                       FIRMLINE_CONSENT_ANSWER=str(reply), FIRMLINE_CONSENT_WAIT=str(wait_s))
+            process = subprocess.Popen(
+                ["sh", str(CONSENT), "app", "1.1.0", "8c1f2a3b-4c5d-4e6f-8a9b-0c1d2e3f4a5b"],
+                env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True,
+            )
+            asked = ""
+            for _ in range(100):
+                if question.exists() and question.read_text():
+                    asked = question.read_text()
+                    break
+                time.sleep(0.05)
+            if answer is not None:
+                reply.write_text(answer + "\n")
+            out, _ = process.communicate(timeout=30)
+            return process.returncode, out, asked
+
+    def test_install(self):
+        code, _, asked = self.ask("install")
+        self.assertEqual(0, code)
+        self.assertEqual("app 1.1.0 8c1f2a3b-4c5d-4e6f-8a9b-0c1d2e3f4a5b\n", asked)
+
+    def test_defer(self):
+        code, out, _ = self.ask("defer 3600")
+        self.assertEqual((3, "3600"), (code, out.splitlines()[0]))
+
+    def test_decline(self):
+        self.assertEqual(4, self.ask("decline")[0])
+
+    def test_no_answer_defers_one_day(self):
+        code, out, _ = self.ask(None, wait_s=1)
+        self.assertEqual((3, "86400"), (code, out.splitlines()[0]))
+
+    def test_an_answer_it_cannot_read_defers_one_day(self):
+        code, out, _ = self.ask("maybe")
+        self.assertEqual((3, "86400"), (code, out.splitlines()[0]))
 
 
 if __name__ == "__main__":

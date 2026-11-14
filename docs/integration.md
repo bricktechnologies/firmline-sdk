@@ -241,22 +241,29 @@ An offer arrives on the device's offer topic. For each offer the agent:
    not a result: the platform offers the release again;
 4. checks size and SHA-256 against the manifest; a wrong file is `rejected_signature` with
    `size_mismatch` or `hash_mismatch` and is never installed;
-5. runs the install script of the component with the verified file;
-6. sends the result and stores it (the 32 most recent are kept); an offer for a release that
-   already has a result gets that result again, nothing else.
+5. when `consent_command` is set, asks it whether to install, defer or decline (see "Asking the
+   user before installing");
+6. runs the install script of the component with the verified file;
+7. sends the result and stores it (the 32 most recent are kept); an offer for a release that
+   already has a result gets that result again, nothing else. A deferral is the exception: a new
+   offer of a deferred release is taken as new, and the user is asked again.
 
 If there is not enough free space in the data folder for the file, the result is
 `failed no_space`.
 
 ### Results
 
-A release gets one of three results:
+A release gets one of these results:
 
 | Result | When | Detail |
 | --- | --- | --- |
 | `installed` | The install script succeeded (see "The script contract"), or `apply` installed the package and its health check passed (see "Torizon"). | none; `fw` is the new version |
 | `rejected_signature` | The signature or the key identifier of the manifest is not valid, or the downloaded file differs from the manifest in size or SHA-256. | `signature_invalid`, `kid_mismatch`, `size_mismatch`, `hash_mismatch` |
-| `failed` | Any other refusal or error. | `format_unknown`, `tenant_mismatch`, `family_mismatch`, `family_unknown`, `component_mismatch`, `older_version`, `no_space`, `install_failed`, `boot_failed`, `health_check_failed` (Torizon only) |
+| `deferred` | `consent_command` deferred the update; the message carries `until`. Not final: the platform offers the release again after `until`. | `user_deferred` |
+| `declined` | `consent_command` declined the update. | `user_declined` |
+| `failed` | Any other refusal or error. | `format_unknown`, `tenant_mismatch`, `family_mismatch`, `family_unknown`, `component_mismatch`, `older_version`, `no_space`, `install_failed`, `boot_failed`, `health_check_failed` (Torizon only), `consent_failed`, `consent_timeout` |
+
+`deferred` and `declined` do not count in the error threshold of the release and do not pause it.
 
 On the platform the first `rejected_signature` of a release pauses the whole release, for every
 device. A site proxy or cache that alters downloaded files therefore pauses the rollout: let the
@@ -300,6 +307,44 @@ none) is `failed install_failed`, and the platform does not offer that release t
 again: the device needs a new release. So the script should leave the device in a working state
 when it is interrupted at any point: `examples/debian-script/install.sh` copies the file into
 place with a rename, writes the version file last, and exits 0.
+
+### Asking the user before installing (`consent_command`)
+
+Where the device has a user, the Cyber Resilience Act (Annex I, Part I, point 2(c)) asks, where
+applicable, for a way to opt out of automatic updates and to postpone them for a limited time. The
+agent leaves how to ask the user to the device (a display, an app, a rule of the site) and records
+the answer: with `consent_command` set, after the file is downloaded and verified, and before the
+install script or `apply`, it runs
+
+```
+<consent_command and its arguments> <component> <version> <release>
+```
+
+started as the install script (no shell, working folder `/`, standard input on `/dev/null`, the
+environment of the agent, a process group of its own, in the background), with the time limit
+`consent_timeout` (default 3600 seconds). Its output goes to the log, each line prefixed with
+`consent: `. The exit code decides:
+
+| Exit | What the agent does |
+| --- | --- |
+| `0` | Installs the update now, as without the command. |
+| `3` | Defers it: the first line of the output is the number of seconds, digits only, from 1 to 2592000 (30 days). The agent sends `deferred` with `until` = its clock + those seconds (UTC, `Z`) and `user_deferred`, and removes the downloaded file. After `until` the platform offers the release again, with a new link: the file is downloaded again and the command asked again. |
+| `4` | Declines it: `declined` with `user_declined`. The release is never installed on this device; a new offer of it gets the same result again. |
+| any other, a command that cannot start, or ended by a signal | `failed consent_failed`, nothing installed. |
+| `3` with a first line that is not a valid number of seconds | `failed consent_failed`: nothing may be printed before the seconds. |
+| no exit within `consent_timeout` | The agent kills the process group: `failed consent_timeout`. |
+
+`failed` counts in the error threshold of the release and closes it for the device. So when nobody
+answers, the command should defer by itself and exit before `consent_timeout`:
+`examples/debian-script/consent.sh` asks the user interface through two files and defers for one
+day when nobody answers within its wait.
+
+If the agent stops (or the power goes) while the command runs, no result is sent: at the next start
+the agent hashes the downloaded file again and asks again. A deferral is stored and sent like a
+result, also after a restart, but it is not final: a new offer of the release (after `until`, or
+when the platform did not take the deferral, for instance because the device clock was wrong) is
+taken as new. The platform takes a deferral only when `until` is in the future and at most 30 days
+after the message arrives, by its own clock: keep the device clock right.
 
 ### Components with `install = none`
 
@@ -558,6 +603,13 @@ by the agent that reads the outcome first.
 One component with `install = docker-compose` per device: Torizon starts one composition, and a
 second package would replace all of it. The configuration refuses a second one.
 
+With `consent_command` (see "Asking the user before installing") the agent asks before it starts
+`apply`; a deferral or a refusal starts no `firmline-apply` container and leaves the composition
+as it is. The command runs inside the agent's container, which has no shell and no tools of the
+module: mount the program into the agent service (a static binary, or a script with the static
+interpreter it names in its first line) with whatever it needs to reach the user interface (a
+socket, a folder shared with the service of the display), and name its path in the container.
+
 `apply` does this, in order:
 
 1. Checks the package: the three files, the description, the version (it must be the version of
@@ -656,7 +708,7 @@ never copy it to a second device.
 | `package.json` | Torizon: the description (`firmline-package.json`) of the last package installed. It is where the version source `package:` reads, and what tells `apply` which images the next package replaces. |
 | `compose-previous.yml` | Torizon: a copy of the composition in use, made by `apply` before it starts the new one and removed when `apply` ends. |
 | `apply.tmp/` | Torizon: the working folder of `apply` (the composition and the images of the package, until they are loaded). Removed when `apply` ends, and by the agent when it settles an `apply` that was cut short. |
-| `result-<release>.json` | The result of a release as it is (or was) sent, and whether the broker confirmed it. The 32 most recent are kept. |
+| `result-<release>.json` | The result of a release as it is (or was) sent, and whether the broker confirmed it. The 32 most recent are kept. A `deferred` one is removed when the release is offered again. |
 
 The release in a file name is the release identifier in lower case. Free disk space for the data
 folder: the largest file you ship plus 1 MiB. On Torizon plan for about twice the size of the
@@ -733,7 +785,11 @@ connection to the broker does not use a proxy: for a site that only has a proxy,
    (`boot_failed`).
 7. `systemctl stop firmline-agent` during an install stops within 30 seconds, and the next start
    reports the right result.
-8. Check the log for the token, a link or a key: there must be none.
+8. With `consent_command`: answer install, defer (a few minutes) and decline from the user
+   interface; the platform shows the update installed, deferred until the date and declined, and
+   after the date the device is offered the release again and the user asked again. Leave a
+   question unanswered: the command defers by itself before `consent_timeout`.
+9. Check the log for the token, a link or a key: there must be none.
 
 ## Check list for a trial on a Toradex module with Torizon OS
 
@@ -788,6 +844,9 @@ disk space are those of the board.
     the package (see "The package").
 14. Reboot the module: Torizon starts the composition of `compose_file`, the agent connects, and
     the platform shows the version of the last package installed.
+15. With `consent_command` mounted into the agent service: a declined package leaves the
+    composition running and starts no `firmline-apply` container; an accepted one goes through
+    `apply` as in step 5.
 
 ## Releases of the SDK (for maintainers)
 

@@ -89,5 +89,40 @@ class TorizonGuide(unittest.TestCase):
         self.assertNotRegex(text, r"(?i)ready: Toradex")
 
 
+class ConsentGuide(unittest.TestCase):
+    """T186: the guide says how consent_command answers, and the examples show the key."""
+
+    def section(self) -> str:
+        text = read("docs/integration.md")
+        found = re.search(r"(?ms)^### Asking the user before installing.*?$(.*?)(?=^##+ |\Z)", text)
+        self.assertIsNotNone(found, "docs/integration.md has no '### Asking the user before installing'")
+        return found.group(1)
+
+    def test_the_section_names_the_contract_of_the_command(self):
+        body = self.section()
+        for word in ("consent_command", "consent_timeout", "consent_failed", "user_deferred",
+                     "user_declined", "deferred", "declined", "until", "2592000", "first line",
+                     "| `0` |", "| `3` |", "| `4` |", "consent:"):
+            self.assertIn(word, body)
+        self.assertRegex(body, r"(?i)nobody answers")
+
+    def test_the_results_and_the_torizon_section_name_it(self):
+        text = read("docs/integration.md")
+        results = re.search(r"(?ms)^### Results$(.*?)(?=^##+ )", text).group(1)
+        for word in ("deferred", "declined", "consent_failed", "consent_timeout"):
+            self.assertIn(word, results)
+        torizon = re.search(r"(?ms)^## Torizon$(.*?)(?=^## )", text).group(1)
+        self.assertIn("consent_command", torizon)
+
+    def test_the_examples_show_the_key(self):
+        for name in ("examples/debian-script/agent.conf", "examples/torizon/agent.conf"):
+            text = read(name)
+            self.assertIn("# consent_command = ", text, name)
+            self.assertIn("# consent_timeout = 3600", text, name)
+
+    def test_no_promise_of_compliance(self):
+        self.assertNotRegex(self.section(), r"(?i)\b(guarantee|complies|compliant)\b")
+
+
 if __name__ == "__main__":
     unittest.main()
