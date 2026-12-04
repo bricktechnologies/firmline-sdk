@@ -347,7 +347,9 @@ the agent hashes the downloaded file again and asks again. A deferral is stored 
 result, also after a restart, but it is not final: a new offer of the release (after `until`, or
 when the platform did not take the deferral, for instance because the device clock was wrong) is
 taken as new. The platform takes a deferral only when `until` is in the future and at most 30 days
-after the message arrives, by its own clock: keep the device clock right.
+after the message arrives, by its own clock: keep the device clock right. For the longest deferral
+ask for 29 days (2505600 seconds), not 30: with a device clock even slightly ahead of the
+platform's, a deferral of the full 30 days is discarded and the user is asked again.
 
 ### Components with `install = none`
 
