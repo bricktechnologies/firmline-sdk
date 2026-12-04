@@ -110,6 +110,14 @@ class ConsentGuide(unittest.TestCase):
         self.assertIn("standard error", body)
         self.assertRegex(body, r"(?i)flush")
 
+    def test_the_longest_deferral_suggested_is_29_days(self):
+        # T193: a deferral of the full 30 days is discarded by the platform when the device clock
+        # is ahead of its own, and the user is asked again; 29 days leave a day of margin.
+        body = self.section()
+        self.assertIn("29 days", body)
+        self.assertIn("2505600", body)
+        self.assertIn("29 days", read("examples/debian-script/consent.sh"))
+
     def test_the_results_and_the_torizon_section_name_it(self):
         text = read("docs/integration.md")
         results = re.search(r"(?ms)^### Results$(.*?)(?=^##+ )", text).group(1)

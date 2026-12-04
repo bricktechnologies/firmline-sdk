@@ -4,7 +4,8 @@
 # installing"). The agent runs it as `consent.sh <component> <version> <release>` after an update
 # is downloaded and verified, before it installs it, and reads its exit code:
 #   0  install now;
-#   3  defer: the first line of the output is the number of seconds (1 to 2592000, 30 days);
+#   3  defer: the first line of the output is the number of seconds (1 to 2592000, 30 days; for
+#      the longest deferral use 29 days, 2505600, so a device clock ahead does not lose it);
 #   4  decline: the update of this release is never installed on this device.
 #
 # This example asks the device's user interface through two files. It writes the question
