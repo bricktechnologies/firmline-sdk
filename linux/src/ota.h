@@ -20,7 +20,9 @@
  *                           reboot (at the next boot: installed or failed boot_failed), "apply"
  *                           from the start of apply to its outcome (at the next start: followed)
  *   result-<release>.json   {seq, published, payload}: the exact result message, the 32 most
- *                           recent by seq; published = PUBACK received
+ *                           recent by seq; published = PUBACK received. A "deferred" message
+ *                           (consent_command, T186) is not final: a new offer of the release
+ *                           removes it
  * and, for a docker-compose component, the files of `apply` (apply.h, cmd_apply.c), which the
  * agent reads: apply.json (the outcome), package.json (the version source package:), and
  * compose-previous.yml, written back to compose_file when an apply cut short had already

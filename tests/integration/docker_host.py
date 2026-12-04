@@ -484,6 +484,7 @@ class TorizonDevice:
         self.agent_environment: Dict[str, str] = {}  # of the agent's service, set before start()
         self.agent_volumes: list = []  # more volumes of the agent's service, set before start()
         self.extra_config = ""  # more sections of agent.conf, set before start()
+        self.platform_config = ""  # more [platform] lines of agent.conf, set before start()
         self.exec_log = ""  # stderr of the commands run in the agent's container
         # container ID -> (kind, number, [(process, path, file)]): one file per follow
         self._logs: Dict[str, tuple] = {}
@@ -531,6 +532,7 @@ class TorizonDevice:
             "ca_file = /etc/firmline/root.pem\n"
             "update_key = /etc/firmline/update-key.pem\n"
             "serial = file:/etc/firmline/serial-number\n"
+            f"{self.platform_config}"
             "\n"
             "[component torizon]\n"
             "main = true\n"

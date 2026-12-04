@@ -18,7 +18,13 @@ extern "C" {
 
 typedef int64_t fl_time; /* seconds since 1970-01-01T00:00:00Z */
 
-typedef enum { FL_RESULT_INSTALLED, FL_RESULT_FAILED, FL_RESULT_REJECTED_SIGNATURE } fl_result;
+/* DECLINED: the user refused the update (D84 of the platform); a deferral is fl_deferral_build. */
+typedef enum {
+    FL_RESULT_INSTALLED,
+    FL_RESULT_FAILED,
+    FL_RESULT_REJECTED_SIGNATURE,
+    FL_RESULT_DECLINED
+} fl_result;
 
 /* Initializes the crypto library (psa_crypto_init). FL_ERR_CRYPTO on failure. */
 int fl_init(void);

@@ -20,6 +20,7 @@ It has two parts:
 | Core library | ready |
 | Linux agent for generic Linux (install script) | ready |
 | Docker and Torizon (`install = docker-compose`) | implemented; trial on a real Toradex module pending |
+| Asking the user before installing (`consent_command`: install, defer, decline) | implemented; trial on a real device pending |
 | Zephyr | planned (T180) |
 
 ## Start here

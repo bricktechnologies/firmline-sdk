@@ -172,6 +172,57 @@ static void test_rejected_signature_is_written_as_such(void) {
                     "\"detail\":\"signature_invalid\"}");
 }
 
+static void test_deferral_matches_the_guide_example(void) {
+    char expected[512], b[1024];
+    size_t n = read_file(FL_VECTOR_DIR "/device/result-deferred.json", expected, sizeof expected);
+    /* 2027-03-26T08:00:00Z */
+    int r = fl_deferral_build(b, sizeof b, "8c1f2a3b-4c5d-4e6f-8a9b-0c1d2e3f4a5b", 1806048000,
+                              "user_deferred");
+    CHECK(n > 0);
+    CHECK_EQ_INT(r, (int)n);
+    CHECK_EQ_STR(b, expected);
+}
+
+static void test_declined_matches_the_guide_example(void) {
+    char expected[512], b[1024];
+    size_t n = read_file(FL_VECTOR_DIR "/device/result-declined.json", expected, sizeof expected);
+    int r = fl_result_build(b, sizeof b, "8c1f2a3b-4c5d-4e6f-8a9b-0c1d2e3f4a5b", FL_RESULT_DECLINED,
+                            NULL, "user_declined");
+    CHECK(n > 0);
+    CHECK_EQ_INT(r, (int)n);
+    CHECK_EQ_STR(b, expected);
+}
+
+static void test_deferral_limits(void) {
+    char b[1024], d65[66];
+    memset(d65, 'x', 65);
+    d65[65] = '\0';
+    CHECK_EQ_INT(fl_deferral_build(b, sizeof b, "", 1806048000, NULL), FL_ERR_ARG);
+    CHECK_EQ_STR(b, "");
+    CHECK_EQ_INT(fl_deferral_build(b, sizeof b, NULL, 1806048000, NULL), FL_ERR_ARG);
+    CHECK_EQ_INT(fl_deferral_build(NULL, 8, "r", 1806048000, NULL), FL_ERR_ARG);
+    /* 10000-01-01T00:00:00Z: a year the contract cannot write */
+    CHECK_EQ_INT(fl_deferral_build(b, sizeof b, "r", 253402300800, NULL), FL_ERR_ARG);
+    CHECK(fl_deferral_build(b, sizeof b, "r1", 1806048000, d65) > 0);
+    CHECK_EQ_STR(b,
+                 "{\"release\":\"r1\",\"result\":\"deferred\",\"until\":\"2027-03-26T08:00:00Z\"}");
+    CHECK_EQ_INT(fl_deferral_build(b, 16, "r1", 1806048000, NULL), FL_ERR_SPACE);
+}
+
+static void test_deferral_never_writes_an_offset(void) {
+    char b[1024];
+    const fl_time times[] = {0, 1806048000, 1806048000 + 3599, 253402300799};
+    for (size_t i = 0; i < sizeof times / sizeof times[0]; i++) {
+        CHECK(fl_deferral_build(b, sizeof b, "r1", times[i], "user_deferred") > 0);
+        const char *u = strstr(b, "\"until\":\"");
+        CHECK(u != NULL);
+        if (u != NULL) {
+            u += strlen("\"until\":\"");
+            CHECK(strlen(u) > 21 && u[19] == 'Z' && u[20] == '\"');
+        }
+    }
+}
+
 static void test_registration_body(void) {
     char b[512];
     int r = fl_registration_body(b, sizeof b, "tok", "SN-1", "-----BEGIN\nabc\n-----END");
@@ -308,6 +359,10 @@ int main(void) {
     RUN(test_result_drops_detail_over_64);
     RUN(test_result_limits);
     RUN(test_rejected_signature_is_written_as_such);
+    RUN(test_deferral_matches_the_guide_example);
+    RUN(test_declined_matches_the_guide_example);
+    RUN(test_deferral_limits);
+    RUN(test_deferral_never_writes_an_offset);
     RUN(test_registration_body);
     RUN(test_renewal_body_has_base64_proof);
     RUN(test_provisioned_parses_family_and_pem);

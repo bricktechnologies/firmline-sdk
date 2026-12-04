@@ -1,6 +1,6 @@
 # Test vector
 
-Copied byte for byte from the Firmline platform repository (brkt-cra), `tests/fixtures/ota/` and `tests/fixtures/device/`, commit `e0ca812`. Do not edit these files; if the platform contract changes, a new vector is generated there and copied here again. The private key was never saved, so the vector cannot be regenerated identically.
+Copied byte for byte from the Firmline platform repository (brkt-cra), `tests/fixtures/ota/` and `tests/fixtures/device/`, commit `fab125e`. Do not edit these files; if the platform contract changes, a new vector is generated there and copied here again. The private key was never saved, so the vector cannot be regenerated identically.
 
 | File | Content |
 |------|---------|
@@ -12,6 +12,12 @@ Copied byte for byte from the Firmline platform repository (brkt-cra), `tests/fi
 | `ota/offer.json` | the MQTT offer carrying the manifest and the P1363 signature |
 | `device/status.json` | a status message |
 | `device/result.json` | an update result for the vector's release |
+| `device/result-deferred.json` | the update deferred by the user until `until` (D84 of the platform), for the same release |
+| `device/result-declined.json` | the update declined by the user, for the same release |
+| `device/result-deferred-invalid-no-until.json` | a deferral without `until`: the platform discards it |
+| `device/result-deferred-invalid-offset.json` | a deferral whose `until` is not in UTC (`+01:00` instead of `Z`): discarded |
+| `device/result-deferred-invalid-too-far.json` | a deferral more than 30 days after the result arrives (offer of 2027-03-25): discarded |
+| `device/result-deferred-invalid-past.json` | a deferral whose `until` is in the past: discarded |
 
 Values:
 

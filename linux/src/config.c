@@ -25,6 +25,8 @@ typedef enum {
     K_OS_RELEASE,
     K_REBOOT_COMMAND,
     K_STATUS_INTERVAL,
+    K_CONSENT_COMMAND,
+    K_CONSENT_TIMEOUT,
     K_MAIN,
     K_VERSION,
     K_INSTALL,
@@ -48,6 +50,8 @@ static const char *const KEY_NAMES[K_COUNT] = {
     "platform.os_release",
     "platform.reboot_command",
     "platform.status_interval",
+    "platform.consent_command",
+    "platform.consent_timeout",
     "component.main",
     "component.version",
     "component.install",
@@ -219,6 +223,17 @@ static int platform_value(parser *p, key_id key, const char *v) {
     case K_STATUS_INTERVAL:
         if (!parse_int(v, 1, 86400, &c->status_interval_s))
             return fail(p, "status_interval must be a number of seconds from 1 to 86400");
+        return 0;
+    case K_CONSENT_COMMAND:
+        /* split on spaces and spawned without a shell, as reboot_command */
+        if (v[0] != '\0' && !is_abs_path(v))
+            return fail(p, "consent_command must start with an absolute path");
+        return set_str(c->consent_command, sizeof c->consent_command, v)
+                   ? 0
+                   : fail(p, "consent_command is too long");
+    case K_CONSENT_TIMEOUT:
+        if (!parse_int(v, 10, 86400, &c->consent_timeout_s))
+            return fail(p, "consent_timeout must be a number of seconds from 10 to 86400");
         return 0;
     default:
         return fail(p, "internal error");
@@ -431,6 +446,7 @@ int fa_config_load(const char *path, fa_config *out, char err[256]) {
     memset(out, 0, sizeof *out);
     out->broker_port = 8883;
     out->status_interval_s = 3600;
+    out->consent_timeout_s = 3600;
     snprintf(out->data_dir, sizeof out->data_dir, "/var/lib/firmline");
     snprintf(out->os_release, sizeof out->os_release, "/etc/os-release");
     if (strlen(path) >= sizeof out->path) {

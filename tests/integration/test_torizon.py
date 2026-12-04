@@ -447,6 +447,47 @@ class TorizonTest(IntegrationTest):
         self.assertIn("apply:", apply_logs[0][1])
         assert_no_secrets(apply_logs[0][1], secrets)
 
+    def test_a_refusal_before_apply_leaves_the_composition(self):
+        """RF 5 (T186): consent_command runs inside the agent's container before apply; a
+        refusal starts no firmline-apply container and leaves the application running; a later
+        release the user accepts goes through apply as before. The command is a shell script run
+        by a static busybox mounted into the agent's service (the agent image has no shell)."""
+        consent = self.tmp / "consent"
+        consent.mkdir()
+        shutil.copy(shutil.which("busybox"), consent / "busybox")
+        script = consent / "answer.sh"
+        script.write_text(
+            "#!/consent/busybox sh\n"
+            'echo "$1 $2 $3" >>/consent/calls\n'
+            "read code </consent/answer\n"
+            'exit "$code"\n'
+        )
+        os.chmod(script, 0o755)
+        (consent / "answer").write_text("4\n")
+        self.device.agent_volumes.append(f"{consent}:/consent")
+        self.device.platform_config = "consent_command = /consent/answer.sh\n"
+        web = self.docker.app_image("example/web:2", "stay")
+        package = self.pack("2.0.0", self.device.composition({"web": "example/web:2"}))
+        device_id = self.start_device()
+        before = self.device.compose_file.read_text()
+
+        refused = self.offer(device_id, "2.0.0", package)
+        self.assert_one_result(device_id, {
+            "release": refused.release, "result": "declined", "detail": "user_declined"})
+
+        self.assertEqual({"firmline-agent": self.agent_1, "app": self.old}, self.running())
+        self.assertEqual(before, self.device.compose_file.read_text())
+        self.assertEqual([], self.device.apply_logs(), "no firmline-apply container")
+        self.assertEqual([f"app 2.0.0 {refused.release}"],
+                         (consent / "calls").read_text().splitlines())
+
+        (consent / "answer").write_text("0\n")
+        accepted = self.offer(device_id, "2.0.0", package)
+        self.assertEqual(
+            {"release": accepted.release, "result": "installed", "fw": "2.0.0"},
+            self.results(device_id, count=2)[1])
+        self.assertEqual({"firmline-agent": self.agent_1, "web": web}, self.running())
+
 
 class ApplyStateOfAScriptComponentTest(OtaBase):
     """install.json in the state "apply" names a component that is no longer install =
