@@ -752,11 +752,11 @@ static apply_presence apply_container(void) {
     return APPLY_NONE;
 }
 
-/* docker run --detach --rm --name firmline-apply --volumes-from <agent> [--entrypoint=<e>]
- * <the agent's image ID> <args>: the same image and mounts as the agent (socket, data folder,
- * composition folder, configuration). A firmline-apply container that has ended is removed
- * first. 0, or -1 (logged). */
-static int run_apply_container(fa_ota *o, const char *entrypoint, const char *const args[]) {
+/* docker run --detach --rm --name firmline-apply --volumes-from <agent> <the agent's image ID>
+ * <args> (to the agent's entrypoint, firmline-agent): the same image and mounts as the agent
+ * (socket, data folder, composition folder, configuration). A firmline-apply container that has
+ * ended is removed first. 0, or -1 (logged). */
+static int run_apply_container(fa_ota *o, const char *const args[]) {
     char image[256];
     const char *inspect[] = {"inspect", "--type=container", "--format={{.Image}}", o->own_id, NULL};
     if (own_container(o) != 0) {
@@ -778,7 +778,7 @@ static int run_apply_container(fa_ota *o, const char *entrypoint, const char *co
             fa_log("info", "release %s: the %s container left by an earlier run is removed",
                    o->job.release, APPLY_CONTAINER);
     }
-    char volumes[96], entry[64];
+    char volumes[96];
     snprintf(volumes, sizeof volumes, "--volumes-from=%s", o->own_id);
     const char *argv[FA_COMMAND_MAX_ARGS];
     int n = 0;
@@ -787,10 +787,6 @@ static int run_apply_container(fa_ota *o, const char *entrypoint, const char *co
     argv[n++] = "--rm";
     argv[n++] = "--name=" APPLY_CONTAINER;
     argv[n++] = volumes;
-    if (entrypoint != NULL) {
-        snprintf(entry, sizeof entry, "--entrypoint=%s", entrypoint);
-        argv[n++] = entry;
-    }
     argv[n++] = image;
     for (int i = 0; args[i] != NULL && n < FA_COMMAND_MAX_ARGS - 1; i++)
         argv[n++] = args[i];
@@ -854,17 +850,15 @@ static void drop_apply_files(fa_ota *o, bool put_back) {
 
 /* After an apply cut short the composition that runs may be the new one, never checked: the
  * composition of compose_file is brought up again as Torizon starts it, so that the device runs
- * what the file says. In a firmline-apply container too, since this agent's container may be
- * one of those it recreates. */
+ * what the file says, and then the images of a package not installed are removed (`apply
+ * --bring-up`, apply.h). In a firmline-apply container, since this agent's container may be one
+ * of those it recreates. */
 static void bring_up(fa_ota *o) {
-    char project[96], file[300];
-    snprintf(project, sizeof project, "--project-name=%s", o->comp->project);
-    snprintf(file, sizeof file, "--file=%s", o->comp->compose_file);
-    const char *args[] = {"compose",          project,        file, "up", "--detach",
-                          "--remove-orphans", "--pull=never", NULL};
+    const char *args[] = {"apply",      "--release", o->job.release, "--config", o->cfg->path,
+                          "--bring-up", NULL};
     fa_log("info", "release %s: bringing the composition of %s up again", o->job.release,
            o->comp->compose_file);
-    if (run_apply_container(o, "docker", args) != 0)
+    if (run_apply_container(o, args) != 0)
         fa_log("error", "release %s: the composition of %s is not brought up again", o->job.release,
                o->comp->compose_file);
 }
@@ -909,13 +903,18 @@ static bool apply_outcome(fa_ota *o, fl_result *result, char detail[32], char ve
 /* apply has gone without an outcome in apply.json: stopped, cut by a restart or a power loss, or
  * never started. The version tells whether its last step was done (package.json is written
  * only after the health check): then the release is installed; else it failed install_failed and
- * the composition before it is put back. Either way compose_file is brought up again. */
+ * the composition before it is put back. Either way compose_file is brought up again, and when
+ * it failed the images the package loaded are removed then (apply-loaded.txt: when installed they
+ * are the images of the version in place, so the note goes first). */
 static void apply_cut(fa_ota *o) {
     fa_log("warning", "release %s: the apply container ended without an outcome", o->job.release);
     const char *now = current_version(o);
     if (now != NULL && strcmp(now, o->job.version) == 0) {
         fa_log("info", "release %s: version %s is in place: it passed the health check",
                o->job.release, now);
+        if (fa_store_remove(o->cfg->data_dir, FA_APPLY_LOADED) != 0)
+            fa_log("warning", "cannot remove %s/%s: %s", o->cfg->data_dir, FA_APPLY_LOADED,
+                   strerror(errno));
         drop_apply_files(o, false);
         finish(o, FL_RESULT_INSTALLED, NULL, o->job.version);
     } else {
@@ -1000,7 +999,7 @@ static void apply_step(fa_ota *o) {
                o->job.release, o->comp->code, o->job.version, APPLY_CONTAINER);
         const char *args[] = {"apply", "--release", o->job.release, "--config", o->cfg->path, NULL};
         o->apply_started = true;
-        run_apply_container(o, NULL, args); /* when it cannot start, it ends without an outcome */
+        run_apply_container(o, args); /* when it cannot start, it ends without an outcome */
         return;
     }
     fl_result result;

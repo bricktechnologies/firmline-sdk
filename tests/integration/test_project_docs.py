@@ -71,7 +71,8 @@ class TorizonGuide(unittest.TestCase):
     def test_the_data_folder_lists_the_files_of_apply(self):
         text = read("docs/integration.md")
         data = re.search(r"(?ms)^## Data folder$(.*?)(?=^## )", text).group(1)
-        for name in ("apply.json", "package.json", "compose-previous.yml", "apply.tmp/"):
+        for name in ("apply.json", "package.json", "compose-previous.yml", "apply.tmp/",
+                     "apply-loaded.txt"):
             self.assertIn(f"| `{name}` |", data)
 
     def test_the_guide_no_longer_says_docker_support_is_planned(self):

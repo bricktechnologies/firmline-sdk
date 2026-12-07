@@ -194,7 +194,8 @@ static int setup(job *j, const fa_config *cfg, const fa_component *comp, const c
         free(text);
     }
 
-    remove_work(j->work); /* what an apply cut short left */
+    fa_apply_remove_loaded(cfg, comp); /* what an apply cut short loaded, if nothing settled it */
+    remove_work(j->work);              /* what an apply cut short left */
     if (mkdir(j->work, 0700) != 0)
         return fail("cannot make the folder %s (%s)", j->work, strerror(errno));
     return 0;
@@ -412,14 +413,36 @@ static int check_archive(job *j) {
     return 0;
 }
 
+/* apply-loaded.txt, one line per image of the package: "<name> <ID> <ID the name had, or -> <1 when
+ * the ID was on the daemon, else 0>", written before docker load so that what it loads can be
+ * removed after a failure, also by the next run when this one is cut short. */
+static int note_loaded(job *j) {
+    char record[FA_MAX_COMPONENTS * 384];
+    size_t used = 0;
+    for (int i = 0; i < j->pkg.image_count; i++) {
+        char probe[128];
+        if (image_id(j->pkg.image[i].image, j->before[i]) != 0)
+            j->before[i][0] = '\0';
+        bool existed = image_id(j->pkg.image[i].id, probe) == 0;
+        int n = snprintf(record + used, sizeof record - used, "%s %s %s %d\n",
+                         j->pkg.image[i].image, j->pkg.image[i].id,
+                         j->before[i][0] != '\0' ? j->before[i] : "-", existed ? 1 : 0);
+        if (n < 0 || (size_t)n >= sizeof record - used)
+            return fail("the names of the images are too long");
+        used += (size_t)n;
+    }
+    if (fa_store_write(j->cfg->data_dir, FA_APPLY_LOADED, record, used, 0600) != 0)
+        return fail("cannot write %s/%s (%s)", j->cfg->data_dir, FA_APPLY_LOADED, strerror(errno));
+    return 0;
+}
+
 static int load_images(job *j) {
     char path[PATH_MAX], input[OPTION_MAX];
     if (join(path, sizeof path, j->work, MEMBERS[2]) != 0 ||
         with_value(input, sizeof input, "--input", path) != 0)
         return fail("a path is too long");
-    for (int i = 0; i < j->pkg.image_count; i++)
-        if (image_id(j->pkg.image[i].image, j->before[i]) != 0)
-            j->before[i][0] = '\0';
+    if (note_loaded(j) != 0)
+        return -1;
     fa_log("info", "apply: loading the images of version %s", j->pkg.version);
     const char *load[] = {"load", "--quiet", input, NULL};
     j->loaded = true;
@@ -496,20 +519,25 @@ static int save_previous(job *j) {
 /* ---- steps 4, 5 and 7: up, the health check, the way back -------------------------------- */
 
 /* As Torizon starts its composition; never a pull. */
-static int compose_up(job *j, const char *path) {
+static int up(const char *project, const char *path) {
     char file[OPTION_MAX];
     if (with_value(file, sizeof file, "--file", path) != 0)
         return -1;
-    const char *argv[] = {"compose",  j->project,         file,           "up",
-                          "--detach", "--remove-orphans", "--pull=never", NULL};
+    const char *argv[] = {"compose",          project,        file, "up", "--detach",
+                          "--remove-orphans", "--pull=never", NULL};
     return fa_docker_run(argv, NULL, 0, LONG_MS) == 0 ? 0 : -1;
 }
 
-static void start_previous(job *j) {
+static int compose_up(job *j, const char *path) { return up(j->project, path); }
+
+/* 0, or -1 when it did not start. */
+static int start_previous(job *j) {
     fa_log("info", "apply: starting the previous composition %s again", j->comp->compose_file);
-    if (compose_up(j, j->comp->compose_file) != 0)
-        fa_log("error", "apply: the previous composition %s did not start again",
-               j->comp->compose_file);
+    if (compose_up(j, j->comp->compose_file) == 0)
+        return 0;
+    fa_log("error", "apply: the previous composition %s did not start again",
+           j->comp->compose_file);
+    return -1;
 }
 
 /* The restart counts of the project's containers before up (none at all is no error). */
@@ -693,17 +721,18 @@ static fa_apply_outcome finish(job *j) {
     return FA_APPLY_INSTALLED;
 }
 
-/* The images that compose_file, now the composition installed, names, each with its image ID,
- * into packages; have_in_use stays false when Compose cannot list them (then no image of the
- * previous package is removed). */
-static void note_images_in_use(job *j, fa_apply_packages *packages) {
-    char file[OPTION_MAX], text[LIST_MAX];
-    const char *argv[] = {"compose", j->project, file, "config", "--images", NULL};
-    if (with_value(file, sizeof file, "--file", j->comp->compose_file) != 0 ||
+/* The images that compose_file names, each with its image ID, into packages->in_use: true, or
+ * false (logged, in_use_count 0) when Compose cannot list them, and then no image is removed. */
+static bool list_images_in_use(const fa_component *comp, fa_apply_packages *packages) {
+    char project[96], file[OPTION_MAX], text[LIST_MAX];
+    const char *argv[] = {"compose", project, file, "config", "--images", NULL};
+    packages->in_use_count = 0;
+    if (with_value(project, sizeof project, "--project-name", comp->project) != 0 ||
+        with_value(file, sizeof file, "--file", comp->compose_file) != 0 ||
         fa_docker_run(argv, text, sizeof text, SHORT_MS) != 0) {
         fa_log("warning", "apply: docker compose cannot list the images of %s: no image is removed",
-               j->comp->compose_file);
-        return;
+               comp->compose_file);
+        return false;
     }
     char *cursor = text, *line;
     while ((line = next_line(&cursor)) != NULL) {
@@ -712,16 +741,22 @@ static void note_images_in_use(job *j, fa_apply_packages *packages) {
             fa_log("warning",
                    "apply: %s names more than %d images or a name too long: no image "
                    "is removed",
-                   j->comp->compose_file, FA_APPLY_IN_USE_MAX);
+                   comp->compose_file, FA_APPLY_IN_USE_MAX);
             packages->in_use_count = 0;
-            return;
+            return false;
         }
         int k = packages->in_use_count++;
         memcpy(packages->in_use[k].image, line, strlen(line) + 1);
         if (image_id(line, packages->in_use[k].id) != 0)
             packages->in_use[k].id[0] = '\0';
     }
-    packages->have_in_use = true;
+    return true;
+}
+
+/* The images that compose_file, now the composition installed, names; have_in_use stays false when
+ * Compose cannot list them (then no image of the previous package is removed). */
+static void note_images_in_use(job *j, fa_apply_packages *packages) {
+    packages->have_in_use = list_images_in_use(j->comp, packages);
 }
 
 fa_apply_outcome fa_apply_install(const fa_config *cfg, const fa_component *comp,
@@ -752,13 +787,19 @@ fa_apply_outcome fa_apply_install(const fa_config *cfg, const fa_component *comp
         packages->have_previous = j->have_previous;
         if (j->have_previous)
             note_images_in_use(j, packages);
+        if (fa_store_remove(cfg->data_dir, FA_APPLY_LOADED) != 0)
+            fa_log("warning", "apply: cannot remove %s/%s", cfg->data_dir, FA_APPLY_LOADED);
     } else {
         give_back_names(j);
         if (j->replacing && fa_store_write(j->dir, j->name, j->saved, j->saved_len, 0644) != 0)
             fa_log("error", "apply: cannot write the previous composition back to %s",
                    j->comp->compose_file);
-        if (started)
-            start_previous(j);
+        bool running = !started || start_previous(j) == 0;
+        if (j->loaded && running)
+            fa_apply_remove_loaded(cfg, comp);
+        else if (j->loaded)
+            fa_log("warning", "apply: the images of version %s stay until the next apply",
+                   j->pkg.version);
     }
     if (j->work[0] != '\0')
         remove_work(j->work);
@@ -796,10 +837,24 @@ static bool in_use(const fa_apply_packages *p, const char *image, const char *id
     return false;
 }
 
-static void remove_image(const char *reference) {
+static bool remove_image(const char *reference) {
     const char *argv[] = {"image", "rm", "--", reference, NULL};
-    if (fa_docker_run(argv, NULL, 0, SHORT_MS) != 0)
-        fa_log("warning", "apply: cannot remove the image %s", reference);
+    if (fa_docker_run(argv, NULL, 0, SHORT_MS) == 0)
+        return true;
+    fa_log("warning", "apply: cannot remove the image %s", reference);
+    return false;
+}
+
+/* The number of names of an image, or -1 when there is no such image (gone with its last name). */
+static int name_count(const char *id) {
+    const char *argv[] = {"image", "inspect", "--format", "{{len .RepoTags}}", "--", id, NULL};
+    char tags[32];
+    if (fa_docker_run(argv, tags, sizeof tags, SHORT_MS) != 0)
+        return -1;
+    trim_end(tags);
+    char *end = NULL;
+    long n = strtol(tags, &end, 10);
+    return end != tags && *end == '\0' && n >= 0 && n <= INT_MAX ? (int)n : -1;
 }
 
 void fa_apply_remove_previous_images(const fa_apply_packages *packages) {
@@ -814,14 +869,140 @@ void fa_apply_remove_previous_images(const fa_apply_packages *packages) {
             remove_image(image);
         if (uses_id(now, old) || in_use(packages, NULL, old))
             continue;
-        const char *argv[] = {"image", "inspect", "--format", "{{len .RepoTags}}", "--", old, NULL};
-        char tags[32];
-        if (fa_docker_run(argv, tags, sizeof tags, SHORT_MS) != 0)
-            continue; /* gone with its last name */
-        trim_end(tags);
-        if (strcmp(tags, "0") == 0)
+        if (name_count(old) == 0)
             remove_image(old);
     }
+}
+
+/* ---- after a package that was not installed: the images it loaded ------------------------ */
+
+typedef struct {
+    char image[160];
+    char id[72];
+    char before[72]; /* "" when the name named no image before the load */
+    bool existed;    /* the image ID was on the daemon before the load */
+} loaded_image;
+
+/* apply-loaded.txt into out: 1 when there is none, 0, or -1 when it cannot be read or a line is
+ * not one that note_loaded writes (a name outside firmline.local/, an ID that is not one). */
+static int read_loaded(const char *data_dir, loaded_image out[FA_MAX_COMPONENTS], int *count) {
+    char path[PATH_MAX], *text = NULL;
+    size_t len = 0;
+    struct stat st;
+    *count = 0;
+    if (join(path, sizeof path, data_dir, FA_APPLY_LOADED) != 0)
+        return -1;
+    if (lstat(path, &st) != 0 && errno == ENOENT)
+        return 1;
+    if (fa_store_read(data_dir, FA_APPLY_LOADED, &text, &len) != 0)
+        return -1;
+    int rc = 0;
+    char *cursor = text, *line;
+    while (rc == 0 && (line = next_line(&cursor)) != NULL) {
+        loaded_image *e = &out[*count];
+        char before[72], existed[2];
+        int used = 0;
+        if (*count == FA_MAX_COMPONENTS ||
+            sscanf(line, "%159s %71s %71s %1s%n", e->image, e->id, before, existed, &used) != 4 ||
+            (size_t)used != strlen(line) ||
+            strncmp(e->image, FA_PACKAGE_REGISTRY "/", strlen(FA_PACKAGE_REGISTRY "/")) != 0 ||
+            !fa_package_id_ok(e->id) || (strcmp(before, "-") != 0 && !fa_package_id_ok(before)) ||
+            (strcmp(existed, "0") != 0 && strcmp(existed, "1") != 0)) {
+            rc = -1;
+            break;
+        }
+        snprintf(e->before, sizeof e->before, "%s", strcmp(before, "-") == 0 ? "" : before);
+        e->existed = existed[0] == '1';
+        (*count)++;
+    }
+    free(text);
+    return rc;
+}
+
+/* Whether package.json, the package installed, has each image of apply-loaded.txt: then the
+ * package that loaded them is the one installed. */
+static bool loaded_installed(const char *data_dir, const loaded_image *l, int count) {
+    char *text = NULL, err[256];
+    size_t len = 0;
+    static fa_package installed;
+    if (fa_store_read(data_dir, FA_APPLY_PACKAGE, &text, &len) != 0)
+        return false;
+    bool ok = fa_package_parse(text, len, &installed, err) == 0;
+    free(text);
+    for (int i = 0; ok && i < count; i++) {
+        int k = 0;
+        while (k < installed.image_count && (strcmp(installed.image[k].image, l[i].image) != 0 ||
+                                             strcmp(installed.image[k].id, l[i].id) != 0))
+            k++;
+        ok = k < installed.image_count;
+    }
+    return ok;
+}
+
+static void removed(const char *reference) {
+    fa_log("info", "apply: removed the image %s, loaded by a package that was not installed",
+           reference);
+}
+
+void fa_apply_remove_loaded(const fa_config *cfg, const fa_component *comp) {
+    static loaded_image l[FA_MAX_COMPONENTS];
+    static fa_apply_packages used;
+    int count = 0;
+    int rc = read_loaded(cfg->data_dir, l, &count);
+    if (rc == 1)
+        return;
+    if (rc != 0)
+        fa_log("warning", "apply: %s/%s cannot be read: no image is removed", cfg->data_dir,
+               FA_APPLY_LOADED);
+    else if (!loaded_installed(cfg->data_dir, l, count) && list_images_in_use(comp, &used)) {
+        for (int i = 0; i < count; i++) {
+            const loaded_image *e = &l[i];
+            char now[128];
+            /* A name the package added, still on its image: removed, unless docker would take the
+             * image with it while the image must stay (on the daemon before, or used by ID). */
+            if (e->before[0] == '\0' && !in_use(&used, e->image, NULL) &&
+                image_id(e->image, now) == 0 && strcmp(now, e->id) == 0) {
+                int names = name_count(e->id);
+                if (names > 1 || (names == 1 && !e->existed && !in_use(&used, NULL, e->id)))
+                    if (remove_image(e->image))
+                        removed(e->image);
+            }
+            /* An image the load brought, left with no name (also when its name was given back). */
+            if (!e->existed && !in_use(&used, NULL, e->id) && name_count(e->id) == 0 &&
+                remove_image(e->id))
+                removed(e->id);
+        }
+    }
+    if (fa_store_remove(cfg->data_dir, FA_APPLY_LOADED) != 0)
+        fa_log("warning", "apply: cannot remove %s/%s", cfg->data_dir, FA_APPLY_LOADED);
+}
+
+int fa_apply_bring_up(const fa_config *cfg, const fa_component *comp) {
+    static loaded_image l[FA_MAX_COMPONENTS];
+    char project[96];
+    int count = 0;
+    if (read_loaded(cfg->data_dir, l, &count) == 0 && !loaded_installed(cfg->data_dir, l, count))
+        for (int i = 0; i < count; i++) {
+            char now[128];
+            if (l[i].before[0] == '\0' || strcmp(l[i].before, l[i].id) == 0 ||
+                image_id(l[i].image, now) != 0 || strcmp(now, l[i].id) != 0)
+                continue;
+            const char *argv[] = {"tag", "--", l[i].before, l[i].image, NULL};
+            if (fa_docker_run(argv, NULL, 0, SHORT_MS) != 0)
+                fa_log("warning", "apply: cannot give the name %s back to the image it had",
+                       l[i].image);
+        }
+    fa_log("info", "apply: bringing the composition of %s up", comp->compose_file);
+    if (with_value(project, sizeof project, "--project-name", comp->project) != 0 ||
+        up(project, comp->compose_file) != 0) {
+        fa_log("error",
+               "apply: the composition of %s did not come up: the images of a package "
+               "not installed stay until the next apply",
+               comp->compose_file);
+        return -1;
+    }
+    fa_apply_remove_loaded(cfg, comp);
+    return 0;
 }
 
 void fa_apply_remove_work(const char *data_dir) {

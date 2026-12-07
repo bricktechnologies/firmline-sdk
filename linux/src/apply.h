@@ -12,8 +12,10 @@
  *     (compose_file) has one, that service is added to the new composition as Compose renders it
  *     (`config <agent_service>`: its definition with the named volumes and networks it uses), so
  *     that its container stays as it is; a service it depends on is refused (it would replace the
- *     package's). `docker load` of the images, then each name must be the image ID of the
- *     description; images.tar.gz is removed at once;
+ *     package's). Before `docker load`, apply-loaded.txt in the data folder notes each image of
+ *     the package: its name, its ID, the ID the name had before ("-" for none) and whether that
+ *     ID was already on the daemon. `docker load` of the images, then each name must be the image
+ *     ID of the description; images.tar.gz is removed at once;
  *  3. the new composition, rendered by Compose with -p <project> and the folder of compose_file as
  *     the project folder, is written next to compose_file as <compose_file>.new, and compose_file
  *     is copied to <data_dir>/compose-previous.yml;
@@ -26,7 +28,8 @@
  *     description;
  *  7. failure: a name of the package that named another image before the load (one tag for two
  *     versions, 1.0+a and 1.0_a) names it again, compose_file is the previous composition (written
- *     back when step 6 had replaced it), and after step 4 it is started again the same way.
+ *     back when step 6 had replaced it), and after step 4 it is started again the same way; once
+ *     it runs, the images the package loaded are removed (fa_apply_remove_loaded).
  * Up to the load in step 2 nothing on the device changes but the working folder. The working
  * files are in <data_dir>/apply.tmp, removed at the end with compose-previous.yml and a .new left
  * by a failure. Values from the package or the composition reach docker and tar only after `--`
@@ -50,6 +53,7 @@ typedef enum {
 #define FA_APPLY_PREVIOUS "compose-previous.yml"
 #define FA_APPLY_WORK "apply.tmp"
 #define FA_APPLY_PACKAGE "package.json"
+#define FA_APPLY_LOADED "apply-loaded.txt"
 
 /* The images of the services of a composition: the package's, and an agent service kept. */
 #define FA_APPLY_IN_USE_MAX (FA_MAX_COMPONENTS + 16)
@@ -88,5 +92,26 @@ void fa_apply_remove_previous_images(const fa_apply_packages *packages);
 /* Removes <data_dir>/apply.tmp and its files, as an apply cut short left them (nothing when there
  * is none): for the agent, which shares the data folder, after it settles such an apply. */
 void fa_apply_remove_work(const char *data_dir);
+
+/* The images of a package that was not installed, as apply-loaded.txt notes them, once the
+ * composition of compose_file runs again: a name the package added (one that named no image before
+ * the load) is removed while it still names the package's image, and an image that the load
+ * brought is removed once it has no name left. Never a name or image ID that a service of
+ * compose_file uses, never an image that was on the daemon before the load (a name the package
+ * added to it is removed only when the image keeps another), and nothing at all when the package
+ * is the one installed (package.json has its images) or when Compose cannot list the images of
+ * compose_file. One log line per image removed; a removal that fails is logged. apply-loaded.txt
+ * is then removed (also when it cannot be read: nothing is removed then). Nothing when there is
+ * none. Called by apply after a failure, at the start of the next apply (for an apply cut short
+ * that nothing settled), and by fa_apply_bring_up. */
+void fa_apply_remove_loaded(const fa_config *cfg, const fa_component *comp);
+
+/* After an apply cut short (`apply --bring-up`, which the agent starts in a firmline-apply
+ * container once it has settled the release): when the package of apply-loaded.txt is not the one
+ * installed, the names it took from other images are given back; then the composition of
+ * compose_file is brought up (`docker compose -p <project> -f <compose_file> up --detach
+ * --remove-orphans --pull=never`) and, when that succeeded, fa_apply_remove_loaded (when it failed,
+ * apply-loaded.txt stays for the next apply). 0, or -1 when the composition did not come up. */
+int fa_apply_bring_up(const fa_config *cfg, const fa_component *comp);
 
 #endif
