@@ -103,6 +103,13 @@ class ApplyTest(unittest.TestCase):
     def image_id(self, reference: str) -> str:
         return self.docker.run("image", "inspect", "--format", "{{.Id}}", reference).stdout.strip()
 
+    def images(self) -> set:
+        """{(name, image ID)} of every image of the daemon; an image without a name is
+        ("<none>:<none>", ID)."""
+        listing = self.docker.run(
+            "images", "-a", "--no-trunc", "--format", "{{.Repository}}:{{.Tag}} {{.ID}}").stdout
+        return {tuple(line.split(" ", 1)) for line in listing.splitlines()}
+
     # The packages.
 
     def package(self, version: str, services: dict, name: str = "") -> Path:
@@ -177,6 +184,7 @@ class ApplyTest(unittest.TestCase):
         left = sorted(os.listdir(self.data))
         self.assertNotIn("compose-previous.yml", left)
         self.assertNotIn("apply.tmp", left)
+        self.assertNotIn("apply-loaded.txt", left)
         self.assertEqual(["docker-compose.yml"], sorted(os.listdir(self.compose_dir)))
 
     def assert_untouched(self, before: dict, text: str):
@@ -499,6 +507,85 @@ class ApplyTest(unittest.TestCase):
         self.assert_outcome(result, "failed", "health_check_failed", "1.0+a", release=RELEASE_2)
         self.assertEqual(first_image, self.image_id("firmline.local/web:1.0_a"))
         self.assertEqual(("running", first_image), self.containers()["web"][1:])
+
+    def test_a_failed_health_check_removes_the_images_the_package_loaded(self):
+        """T184: 1.0.0 (web 1, db) is installed; 2.0.0 (a web that dies, the same db) fails its
+        health check. Its names go, and the image that only it brought; the images of 1.0.0 (db
+        too, which 2.0.0 shares) and those never in a package stay: the daemon has the images it
+        had before, so failures one after another do not fill the disk."""
+        self.health_timeout = 20
+        self.docker.app_image("example/old:1", "stay")
+        self.docker.app_image("example/unrelated:1", "stay")
+        web1 = self.docker.app_image("example/web:1", "stay")
+        dies = self.docker.app_image("example/web:dies", "die:3")
+        db = self.docker.app_image("example/db:1", "stay")
+        first = self.package("1.0.0", {"web": "example/web:1", "db": "example/db:1"})
+        second = self.package("2.0.0", {"web": "example/web:dies", "db": "example/db:1"})
+        self.forget(web1, dies, db)
+        self.start_current(OLD)
+        self.install(first, "1.0.0")
+        self.assert_outcome(self.apply(), "installed", None, "1.0.0")
+        before = self.images()
+        self.install(second, "2.0.0", release=RELEASE_2)
+
+        result = self.apply(release=RELEASE_2)
+        self.assert_outcome(result, "failed", "health_check_failed", "1.0.0", release=RELEASE_2)
+        self.assertEqual(before, self.images(), result.stderr)
+        self.assertFalse(self.exists(dies))
+        self.assertIn("apply: removed the image firmline.local/web:2.0.0", result.stderr)
+        self.assertIn("apply: removed the image firmline.local/db:2.0.0", result.stderr)
+        self.assertEqual({"web": ("running", web1), "db": ("running", db)},
+                         {s: (st, i) for s, (_, st, i) in self.containers().items()})
+        self.assert_nothing_left()
+
+    def test_a_package_refused_after_the_load_removes_the_images_it_loaded(self):
+        """T184: 1.0+a is installed; 1.0_a (its web under the same tag, and a new db) is loaded,
+        then refused (its new composition cannot be written). The tag names the image of 1.0+a
+        again, and the images 1.0_a loaded are gone: the daemon has the images it had before."""
+        self.docker.app_image("example/old:1", "stay")
+        first_image = self.docker.app_image("example/web:first", "stay")
+        second_image = self.docker.app_image("example/web:second", "stay")
+        db = self.docker.app_image("example/db:2", "stay")
+        first = self.package("1.0+a", {"web": "example/web:first"}, "first")
+        second = self.package("1.0_a", {"web": "example/web:second", "db": "example/db:2"},
+                              "second")
+        self.forget(first_image, second_image, db)
+        self.start_current(OLD)
+        self.install(first, "1.0+a")
+        self.assert_outcome(self.apply(), "installed", None, "1.0+a")
+        before, running = self.images(), self.containers()
+        (self.compose_dir / "docker-compose.yml.new").mkdir()  # in the way of the new composition
+        self.install(second, "1.0_a", release=RELEASE_2)
+
+        result = self.apply(release=RELEASE_2)
+        self.assert_outcome(result, "failed", "install_failed", "1.0+a", release=RELEASE_2)
+        self.assertEqual(before, self.images(), result.stderr)
+        self.assertFalse(self.exists(second_image))
+        self.assertFalse(self.exists(db))
+        self.assertEqual(first_image, self.image_id("firmline.local/web:1.0_a"))
+        self.assertEqual(running, self.containers())
+        self.assertNotIn("apply-loaded.txt", os.listdir(self.data))
+
+    def test_an_apply_removes_the_images_that_a_cut_apply_loaded(self):
+        """T184: an apply cut after docker load (its apply-loaded.txt still there) that nothing
+        settled: the next apply removes those images before its own, never one in use."""
+        self.docker.app_image("example/old:1", "stay")
+        left = self.docker.app_image("example/web:left", "stay")
+        web = self.docker.app_image("example/web:2", "stay")
+        package = self.package("2.0.0", {"web": "example/web:2"})
+        self.forget(web)
+        self.start_current(OLD)
+        self.docker.run("tag", left, "firmline.local/web:9.0.0")
+        self.docker.run("rmi", "example/web:left")
+        (self.data / "apply-loaded.txt").write_text(f"firmline.local/web:9.0.0 {left} - 0\n")
+        self.install(package, "2.0.0")
+
+        result = self.apply()
+        self.assert_outcome(result, "installed", None, "2.0.0")
+        self.assertFalse(self.exists(left), result.stderr)
+        self.assertIn("apply: removed the image firmline.local/web:9.0.0", result.stderr)
+        self.assertEqual(web, self.image_id("firmline.local/web:2.0.0"))
+        self.assert_nothing_left()
 
     def test_a_load_failure_leaves_the_application_running(self):
         """RF 4: an images.tar.gz cut in half (a disk that filled up while it was written, say)."""

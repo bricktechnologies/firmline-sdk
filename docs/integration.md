@@ -627,7 +627,9 @@ socket, a folder shared with the service of the display), and name its path in t
    networks it uses), so that its container stays as it is and `--remove-orphans` does not
    remove it. An agent service that has `depends_on` is refused: put the agent service in the
    package. A package that has the agent service updates the agent.
-3. Loads the images (`docker load`) and checks that each local name is the ID of the description.
+3. Notes in `apply-loaded.txt` (data folder) which images the package brings and what the device
+   had before them, then loads the images (`docker load`) and checks that each local name is the
+   ID of the description.
 4. Writes the new composition as `<compose_file>.new`, copies the composition in use to
    `compose-previous.yml` in the data folder, and starts the new one:
    `docker compose -p <project> -f <compose_file>.new up --detach --remove-orphans --pull=never`.
@@ -648,8 +650,11 @@ socket, a folder shared with the service of the display), and name its path in t
    remove them yourself.
 7. On a failure, it puts the previous composition back: the local names that the package had
    taken from another image are given back, `compose_file` is the previous composition, and the
-   previous composition is started again as in step 4. The images that the failed package
-   loaded stay on the device.
+   previous composition is started again as in step 4. Once it runs, the images that the failed
+   package loaded are removed, a log line for each, so that failures one after another do not
+   fill the disk: the device keeps the images it had before the package, and never loses one that
+   the composition in use names. If the previous composition does not start, the images stay
+   until the next `apply`, which removes them first.
 
 The results:
 
@@ -672,9 +677,11 @@ Cases:
   has the version of the release, the release is `installed` (the health check had passed); else
   it is `failed install_failed`, and the previous composition goes back to `compose_file` if the
   new one had replaced it. In both cases the agent then brings up the composition of
-  `compose_file` (in a `firmline-apply` container: `docker compose up --detach --remove-orphans
-  --pull=never`), so that the module runs what the file says, and `<compose_file>.new`,
-  `compose-previous.yml` and `apply.tmp/` are removed.
+  `compose_file` (in a `firmline-apply` container, `firmline-agent apply --bring-up`: `docker
+  compose up --detach --remove-orphans --pull=never`), so that the module runs what the file
+  says, and `<compose_file>.new`, `compose-previous.yml` and `apply.tmp/` are removed. When the
+  package was not installed, that container first gives back the local names the package had
+  taken, and after the start removes the images the package had loaded, as in step 7.
 - **The label of the containers.** The containers that the update created keep the Compose label
   `com.docker.compose.project.config_files` with the path `<compose_file>.new`, a file that no
   longer exists after a success. Run Compose on the module with `-f <compose_file>`.
@@ -713,6 +720,7 @@ never copy it to a second device.
 | `package.json` | Torizon: the description (`firmline-package.json`) of the last package installed. It is where the version source `package:` reads, and what tells `apply` which images the next package replaces. |
 | `compose-previous.yml` | Torizon: a copy of the composition in use, made by `apply` before it starts the new one and removed when `apply` ends. |
 | `apply.tmp/` | Torizon: the working folder of `apply` (the composition and the images of the package, until they are loaded). Removed when `apply` ends, and by the agent when it settles an `apply` that was cut short. |
+| `apply-loaded.txt` | Torizon: the images that `apply` loads (name, ID, what the name and the ID were before), written before `docker load`. Removed when the package is installed, or when its images are removed after a failure or after an `apply` that was cut short. |
 | `result-<release>.json` | The result of a release as it is (or was) sent, and whether the broker confirmed it. The 32 most recent are kept. A `deferred` one is removed when the release is offered again. |
 
 The release in a file name is the release identifier in lower case. Free disk space for the data
@@ -824,7 +832,9 @@ disk space are those of the board.
    update on (the first removes none: the module has no `package.json` yet).
 6. Release a package whose service exits at once (or has a failing healthcheck): the result is
    `failed` with `health_check_failed`, the old composition runs again and
-   `/var/sota/storage/docker-compose/docker-compose.yml` is unchanged.
+   `/var/sota/storage/docker-compose/docker-compose.yml` is unchanged. `docker images` before the
+   release and after the result: the same list (the images of the failed package are gone, the
+   log has a `removed the image` line for each); do it twice, and `df -h` shows no space lost.
 7. Release a package of another architecture, or one built with a wrong version: `failed`
    `install_failed`, and the application keeps running.
 8. A package that updates the agent itself (it has the agent service): the agent container is
@@ -839,7 +849,8 @@ disk space are those of the board.
     version was already in place), the download resumes, and no release gets two results. After
     a boot that followed a cut, `systemctl status docker-compose` and `docker ps`: the agent
     brings the composition up while Torizon's `docker-compose.service` runs its own `up`, and
-    both must have ended with every container running.
+    both must have ended with every container running. After a `failed` from a cut, `docker
+    images` has no image of that package left; after an `installed`, they all stay.
 11. Fill the disk (a package larger than the free space) and see `failed` `no_space` or
     `install_failed`, with the application still running.
 12. `docker stop firmline-agent` while a release is downloaded or applied stops the agent within

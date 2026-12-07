@@ -13,7 +13,13 @@
  * the component reports, as after a failed install script). A failure before the package is
  * touched (install.json missing, for another release or component, or not "apply") is
  * install_failed. Exit 0 when installed; 1 when failed, and for a usage or configuration error,
- * which writes no apply.json. */
+ * which writes no apply.json.
+ *
+ * firmline-agent apply --release <id> --bring-up [--config <path>]: what `run` starts in the
+ * firmline-apply container after it has settled an apply cut short (fa_apply_bring_up): the names
+ * the package took given back when it was not installed, the composition of compose_file brought
+ * up, the images the package loaded removed. It reads no install.json and writes no apply.json.
+ * Exit 0 when the composition came up, else 1. */
 #define _POSIX_C_SOURCE 200809L
 #include "commands.h"
 
@@ -35,13 +41,19 @@
 #define RELEASE_LEN 36
 
 static void usage(void) {
-    fputs("usage: firmline-agent apply --release <id> [--config <path>]\n", stderr);
+    fputs("usage: firmline-agent apply --release <id> [--bring-up] [--config <path>]\n", stderr);
 }
 
-static int parse_options(int argc, char **argv, const char **release, const char **config) {
+static int parse_options(int argc, char **argv, const char **release, const char **config,
+                         bool *bring_up) {
     *release = *config = NULL;
+    *bring_up = false;
     for (int i = 0; i < argc; i++) {
         const char **slot = NULL;
+        if (strcmp(argv[i], "--bring-up") == 0 && !*bring_up) {
+            *bring_up = true;
+            continue;
+        }
         if (strcmp(argv[i], "--release") == 0)
             slot = release;
         else if (strcmp(argv[i], "--config") == 0)
@@ -146,7 +158,8 @@ static int read_install_state(const fa_config *cfg, const fa_component *comp, co
 
 int fa_cmd_apply(int argc, char **argv) {
     const char *release, *config;
-    if (parse_options(argc, argv, &release, &config) != 0) {
+    bool bring_up;
+    if (parse_options(argc, argv, &release, &config, &bring_up) != 0) {
         usage();
         return 1;
     }
@@ -164,6 +177,15 @@ int fa_cmd_apply(int argc, char **argv) {
     for (int i = 0; i < cfg.component_count; i++)
         if (cfg.component[i].install == FA_INSTALL_DOCKER_COMPOSE)
             comp = &cfg.component[i];
+    if (bring_up) {
+        if (comp == NULL) {
+            fa_log("error",
+                   "apply: no component of the configuration has install = docker-compose");
+            return 1;
+        }
+        fa_log("info", "apply: release %s was cut short", release);
+        return fa_apply_bring_up(&cfg, comp) == 0 ? 0 : 1;
+    }
 
     char current[65], version[65];
     static fa_apply_packages packages;

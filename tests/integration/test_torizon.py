@@ -354,11 +354,13 @@ class TorizonTest(IntegrationTest):
         architecture = self.docker.run("version", "--format", "{{.Server.Arch}}").stdout.strip()
         description = {"format": 1, "architecture": architecture, "version": "2.0.0", "images": [
             {"service": "web", "image": "firmline.local/web:2.0.0", "id": web}]}
+        self.docker.run("tag", web, "firmline.local/web:2.0.0")  # loaded by the cut apply
 
         self.cut_apply(release, {
             "apply.json": self.apply_state(release, "running", None, "1.0.0"),
             "compose-previous.yml": previous,
             "package.json": json.dumps(description),
+            "apply-loaded.txt": f"firmline.local/web:2.0.0 {web} - 0\n",
         }, {"web": "example/web:2"})
 
         self.assert_one_result(
@@ -366,6 +368,39 @@ class TorizonTest(IntegrationTest):
         self.wait_running({"firmline-agent": self.agent_1, "web": web}, "the new composition")
         self.assertEqual(new, self.device.compose_file.read_text())
         self.assertNotIn("compose-previous.yml", self.device.data_files())
+        # T184: the package is the one installed: its images stay, also a name that the
+        # composition does not use.
+        wait_until(lambda: "apply-loaded.txt" not in self.device.data_files(), 60,
+                   "apply-loaded.txt settled")
+        self.assertEqual(web, self.docker.run(
+            "image", "inspect", "--format", "{{.Id}}", "firmline.local/web:2.0.0").stdout.strip())
+
+    def test_an_apply_cut_after_the_load_removes_the_images_it_loaded(self):
+        """T184: apply was cut after docker load (apply-loaded.txt written, the image loaded, the
+        new composition running unchecked): failed install_failed, the composition of
+        compose_file runs again, then the image of the package is removed, a line in the log."""
+        web = self.docker.app_image("example/web:2", "stay")
+        device_id = self.start_device()
+        release = str(uuid.uuid4())
+        self.docker.run("tag", web, "firmline.local/web:2.0.0")
+        self.docker.run("rmi", "example/web:2")  # the device has only what the package loaded
+
+        self.cut_apply(release, {
+            "apply.json": self.apply_state(release, "running", None, "1.0.0"),
+            "apply-loaded.txt": f"firmline.local/web:2.0.0 {web} - 0\n",
+        }, {"web": "firmline.local/web:2.0.0"})
+
+        self.assert_one_result(device_id, {
+            "release": release, "result": "failed", "fw": "1.0.0", "detail": "install_failed"})
+        self.wait_running({"firmline-agent": self.agent_1, "app": self.old},
+                          "the composition of compose_file running again")
+        wait_until(lambda: self.docker.run("image", "inspect", web, check=False).returncode != 0,
+                   60, "the image of the package removed")
+        wait_until(lambda: "apply-loaded.txt" not in self.device.data_files(), 60,
+                   "apply-loaded.txt removed")
+        self.assertTrue(any("apply: removed the image firmline.local/web:2.0.0" in log
+                            for _, log in self.device.apply_logs()))
+        self.assertEqual({"firmline-agent": self.agent_1, "app": self.old}, self.running())
 
     def test_an_earlier_apply_container_that_never_ends_fails_the_release(self):
         """A firmline-apply container that never ends (paused, restarted, someone else's): the
